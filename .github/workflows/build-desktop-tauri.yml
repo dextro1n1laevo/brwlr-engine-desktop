@@ -1,0 +1,94 @@
+name: Build Desktop App (Tauri v2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+      brwlr_ref:
+        description: 'Branch or commit SHA of dinilmusick/Brwlr-Engine to bundle'
+        required: false
+        default: 'main'
+      draft:
+        description: 'Create draft release'
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: 'macos-latest'
+            args: '--target aarch64-apple-darwin'
+          - platform: 'macos-latest'
+            args: '--target x86_64-apple-darwin'
+          - platform: 'ubuntu-22.04'
+            args: ''
+          - platform: 'windows-latest'
+            args: ''
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout desktop shell
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Install Linux Tauri v2 dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Checkout private Brwlr-Engine source (when BRWLR_SOURCE_TOKEN is set)
+        if: ${{ secrets.BRWLR_SOURCE_TOKEN != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: dinilmusick/Brwlr-Engine
+          ref: ${{ inputs.brwlr_ref || 'main' }}
+          token: ${{ secrets.BRWLR_SOURCE_TOKEN }}
+          path: brwlr-source
+
+      - name: Build Brwlr-Engine Nitro server
+        if: ${{ secrets.BRWLR_SOURCE_TOKEN != '' }}
+        working-directory: brwlr-source
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Install desktop shell dependencies
+        run: npm install
+
+      - name: Bundle Nitro server resources and generate app icons
+        run: |
+          npm run bundle:server
+          npx tauri icon assets/icon.png
+
+      - name: Build Tauri v2 desktop installers and publish GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ inputs.release_tag || github.ref_name }}
+          releaseName: 'Brwlr-Engine Desktop ${{ inputs.release_tag || github.ref_name }}'
+          releaseBody: 'Automated Tauri v2 desktop builds for Windows, macOS, and Linux.'
+          releaseDraft: ${{ inputs.draft || false }}
+          prerelease: false
+          args: ${{ matrix.args }}
